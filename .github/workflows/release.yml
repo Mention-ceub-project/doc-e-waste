@@ -1,0 +1,254 @@
+name: Release & Versioning
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/ci-*.yml'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  analyze-commits:
+    name: Analyze Commits & Determine Version
+    runs-on: ubuntu-latest
+    outputs:
+      new_version: ${{ steps.semantic.outputs.new_release_version }}
+      new_release_published: ${{ steps.semantic.outputs.new_release_published }}
+      release_notes: ${{ steps.semantic.outputs.new_release_notes }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+      
+      - name: Install semantic-release
+        run: |
+          npm install -g semantic-release @semantic-release/git @semantic-release/changelog @semantic-release/exec
+      
+      - name: Run semantic-release
+        id: semantic
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx semantic-release
+
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: analyze-commits
+    if: needs.analyze-commits.outputs.new_release_published == 'true'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Generate changelog
+        id: changelog
+        run: |
+          # Get commits since last tag
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -z "$LAST_TAG" ]; then
+            COMMITS=$(git log --pretty=format:"- %s (%h)" --no-merges)
+          else
+            COMMITS=$(git log ${LAST_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges)
+          fi
+          
+          # Save to file
+          echo "$COMMITS" > CHANGELOG_TEMP.md
+          
+          # Categorize commits
+          echo "## 🚀 Features" > RELEASE_NOTES.md
+          grep "^- feat" CHANGELOG_TEMP.md >> RELEASE_NOTES.md || echo "No new features" >> RELEASE_NOTES.md
+          echo "" >> RELEASE_NOTES.md
+          
+          echo "## 🐛 Bug Fixes" >> RELEASE_NOTES.md
+          grep "^- fix" CHANGELOG_TEMP.md >> RELEASE_NOTES.md || echo "No bug fixes" >> RELEASE_NOTES.md
+          echo "" >> RELEASE_NOTES.md
+          
+          echo "## 📚 Documentation" >> RELEASE_NOTES.md
+          grep "^- docs" CHANGELOG_TEMP.md >> RELEASE_NOTES.md || echo "No documentation updates" >> RELEASE_NOTES.md
+          echo "" >> RELEASE_NOTES.md
+          
+          echo "## 🔧 Other Changes" >> RELEASE_NOTES.md
+          grep -v "^- feat\|^- fix\|^- docs" CHANGELOG_TEMP.md >> RELEASE_NOTES.md || echo "No other changes" >> RELEASE_NOTES.md
+      
+      - name: Create Release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v${{ needs.analyze-commits.outputs.new_version }}
+          release_name: Release v${{ needs.analyze-commits.outputs.new_version }}
+          body_path: RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+
+  update-version-files:
+    name: Update Version Files
+    runs-on: ubuntu-latest
+    needs: [analyze-commits, create-release]
+    if: needs.analyze-commits.outputs.new_release_published == 'true'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+      
+      - name: Update frontend package.json
+        run: |
+          cd frontend
+          npm version ${{ needs.analyze-commits.outputs.new_version }} --no-git-tag-version
+      
+      - name: Update backend version
+        run: |
+          cd backend
+          echo "VERSION = '${{ needs.analyze-commits.outputs.new_version }}'" > version.py
+      
+      - name: Update Android version
+        run: |
+          cd frontend/android/app
+          VERSION=${{ needs.analyze-commits.outputs.new_version }}
+          VERSION_CODE=$(echo $VERSION | sed 's/\.//g')
+          
+          # Update build.gradle
+          sed -i "s/versionCode .*/versionCode ${VERSION_CODE}/" build.gradle
+          sed -i "s/versionName .*/versionName \"${VERSION}\"/" build.gradle
+      
+      - name: Commit version updates
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add .
+          git commit -m "chore: bump version to ${{ needs.analyze-commits.outputs.new_version }} [skip ci]"
+          git push
+
+  notify-team:
+    name: Notify Team
+    runs-on: ubuntu-latest
+    needs: [analyze-commits, create-release]
+    if: needs.analyze-commits.outputs.new_release_published == 'true'
+    
+    steps:
+      - name: Send Slack notification
+        if: env.SLACK_WEBHOOK_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -X POST $SLACK_WEBHOOK_URL \
+            -H 'Content-Type: application/json' \
+            -d '{
+              "text": "🎉 New E-Waste Release!",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "🎉 New Release: v${{ needs.analyze-commits.outputs.new_version }}"
+                  }
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Release Notes:*\n${{ needs.analyze-commits.outputs.release_notes }}"
+                  }
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "<https://github.com/${{ github.repository }}/releases/tag/v${{ needs.analyze-commits.outputs.new_version }}|View Release on GitHub>"
+                  }
+                }
+              ]
+            }'
+      
+      - name: Send Discord notification
+        if: env.DISCORD_WEBHOOK_URL != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          curl -X POST $DISCORD_WEBHOOK_URL \
+            -H 'Content-Type: application/json' \
+            -d '{
+              "embeds": [{
+                "title": "🎉 New E-Waste Release",
+                "description": "Version v${{ needs.analyze-commits.outputs.new_version }} has been released!",
+                "color": 5763719,
+                "fields": [
+                  {
+                    "name": "Release Notes",
+                    "value": "${{ needs.analyze-commits.outputs.release_notes }}"
+                  }
+                ],
+                "url": "https://github.com/${{ github.repository }}/releases/tag/v${{ needs.analyze-commits.outputs.new_version }}"
+              }]
+            }'
+
+  create-changelog:
+    name: Update CHANGELOG.md
+    runs-on: ubuntu-latest
+    needs: [analyze-commits, create-release]
+    if: needs.analyze-commits.outputs.new_release_published == 'true'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Generate full changelog
+        run: |
+          # Create or update CHANGELOG.md
+          if [ ! -f CHANGELOG.md ]; then
+            echo "# Changelog" > CHANGELOG.md
+            echo "" >> CHANGELOG.md
+            echo "All notable changes to this project will be documented in this file." >> CHANGELOG.md
+            echo "" >> CHANGELOG.md
+          fi
+          
+          # Add new version section
+          VERSION="${{ needs.analyze-commits.outputs.new_version }}"
+          DATE=$(date +%Y-%m-%d)
+          
+          # Create temp file with new content
+          echo "## [$VERSION] - $DATE" > TEMP_CHANGELOG.md
+          echo "" >> TEMP_CHANGELOG.md
+          cat RELEASE_NOTES.md >> TEMP_CHANGELOG.md
+          echo "" >> TEMP_CHANGELOG.md
+          
+          # Prepend to existing changelog (after header)
+          sed -i '/^All notable changes/r TEMP_CHANGELOG.md' CHANGELOG.md
+      
+      - name: Commit changelog
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add CHANGELOG.md
+          git commit -m "docs: update CHANGELOG for v${{ needs.analyze-commits.outputs.new_version }} [skip ci]"
+          git push
+
+# Made with Bob
