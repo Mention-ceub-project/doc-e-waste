@@ -57,9 +57,9 @@ Plataforma mobile (Android) para gestão inteligente de resíduos eletrônicos n
 ### 1️⃣ Fase 1: Concepção e Design (Março - Abril)
 - [x] Reuniões com ONG parceira
 - [x] Definição de requisitos e SLAs
-- [ ] User Stories e Backlog
-- [ ] Protótipo de alta fidelidade (Figma)
-- [ ] Modelagem do banco de dados
+- [x] User Stories e Backlog
+- [x] Protótipo de alta fidelidade (Figma)
+- [x] Modelagem do banco de dados
 
 ### 2️⃣ Fase 2: Desenvolvimento MVP (Maio - Junho)
 - [ ] Frontend React Native
@@ -275,8 +275,8 @@ Este projeto está sob a licença MIT - veja o arquivo [LICENSE](LICENSE) para d
 
 ## 📞 Contato
 
-- **Email**: ewaste.df@gmail.com
-- **LinkedIn**: [E-Waste DF](https://linkedin.com/company/ewaste-df)
+- **Email**: daniel.guimaraess@senoreceub.com
+- **LinkedIn**: [Daniel](https://www.linkedin.com/in/daniel-silva-devops/)
 
 ## 🙏 Agradecimentos
 
